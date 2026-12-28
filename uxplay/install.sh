@@ -3,7 +3,8 @@
 # SteamOS has no distrobox, and OS updates wipe pacman installs, so everything
 # lives in $HOME: distrobox in ~/.local, UxPlay in a Debian container.
 # Safe to re-run: every step skips itself if already done.
-# Run as your normal user (no sudo needed on the host).
+# Run as your normal user. The host's sudo is only used if network publishing
+# is turned off (step 5), and it asks first.
 set -euo pipefail
 
 NAME=debian
@@ -51,7 +52,7 @@ fi
 # long-lived process holds the pipe open and the script then appears to hang.
 dbx() { distrobox "$@"; }
 
-echo ">> 1/4 distrobox"
+echo ">> 1/5 distrobox"
 if [[ ! -x "$BIN/distrobox" ]]; then
   # SteamOS doesn't include distrobox. Download the installer to a file (not
   # piped straight into sh) so it can be inspected, then install under ~/.local.
@@ -60,7 +61,7 @@ if [[ ! -x "$BIN/distrobox" ]]; then
   sh "$tmp/install" --prefix "$HOME/.local" --version "$DISTROBOX_VERSION"
 fi
 
-echo ">> 2/4 Debian container (first run downloads ~150 MB)"
+echo ">> 2/5 Debian container (first run downloads ~150 MB)"
 if ! podman container exists "$NAME" 2>/dev/null; then
   # Snag: avahi's client library talks to the host's avahi over D-Bus, and a
   # container has no system bus, so UxPlay fails with "No DNS-SD Server found".
@@ -69,7 +70,7 @@ if ! podman container exists "$NAME" 2>/dev/null; then
     --volume /run/dbus/system_bus_socket:/run/dbus/system_bus_socket
 fi
 
-echo ">> 3/4 UxPlay + GStreamer plugins inside the container"
+echo ">> 3/5 UxPlay + GStreamer plugins inside the container"
 # Snags: gstreamer1.0-vaapi no longer exists in Debian testing (don't add it back);
 # the container must NOT run its own avahi-daemon, it uses the host's.
 # The first 'enter' finishes container setup and can be slow.
@@ -82,7 +83,7 @@ dbx enter "$NAME" -- bash -c '
   command -v uxplay
 '
 
-echo ">> 4/4 Desktop launcher"
+echo ">> 4/5 Desktop launcher"
 mkdir -p "$HOME/Desktop"
 cat > "$HOME/Desktop/uxplay.desktop" <<DESK
 [Desktop Entry]
@@ -96,6 +97,30 @@ Terminal=true
 Categories=AudioVideo;
 DESK
 chmod +x "$HOME/Desktop/uxplay.desktop"
+
+echo ">> 5/5 Network discovery"
+# Snag: with publishing off, the host's avahi refuses to announce UxPlay, which
+# fails with "No DNS-SD Server found".
+AVAHI_CONF=/etc/avahi/avahi-daemon.conf
+if grep -qE '^disable-(user-service-)?publishing=yes' "$AVAHI_CONF" 2>/dev/null; then
+  cat <<MSG
+Network publishing is turned off, so iPhones and Macs can't see UxPlay.
+Turning it on needs your admin password (run "passwd" first if you never set
+one). It also lets other apps on this headset announce themselves on your
+network. The old settings are saved as $AVAHI_CONF.bak
+MSG
+  answer=n
+  if [[ -t 0 ]]; then
+    read -r -p "Turn it on now? [y/N] " answer
+  fi
+  if [[ "$answer" =~ ^[Yy] ]] &&
+     sudo sed -i.bak -E 's/^(disable-(user-service-)?publishing)=yes/\1=no/' "$AVAHI_CONF" &&
+     sudo systemctl restart avahi-daemon; then
+    echo "Publishing is on."
+  else
+    echo "Publishing is still off. Run ./install.sh again from a terminal to turn it on." >&2
+  fi
+fi
 
 echo
 echo "Done. Start it with the UxPlay icon on the desktop, or:"
