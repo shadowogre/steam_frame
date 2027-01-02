@@ -194,7 +194,9 @@ def render(text, pct, charging):
 
 
 def run_once(args):
-    openvr.init(openvr.VRApplication_Overlay)
+    # Background mode never starts vrserver (a stray one can leave gamescope
+    # crash looping). It raises, and the caller retries, until SteamVR is up.
+    openvr.init(openvr.VRApplication_Background)
     try:
         ov = openvr.IVROverlay()
         system = openvr.IVRSystem()
